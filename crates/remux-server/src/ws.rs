@@ -9,7 +9,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tokio::time::Instant;
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 use uuid::Uuid;
 
 use crate::{
@@ -63,6 +63,9 @@ struct LibraryUpdateInfo {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "PascalCase")]
 struct UserDataChangeInfo {
+    /// Jellyfin's dash-less form: jellyfin-web compares it to its current user
+    /// id as a string and ignores the message otherwise.
+    #[serde(with = "remux_utils::uuid_serde")]
     user_id: Uuid,
     user_data_list: Vec<api::UserItemDataDto>,
 }
@@ -104,6 +107,12 @@ pub async fn ws_handler(
     session: AuthSession,
 ) -> impl IntoResponse {
     ws.on_upgrade(|socket| handle_socket(socket, state, session))
+}
+
+/// A user's updated account (policy, configuration, last login) goes to that
+/// user's own sockets and to admins, never to every connected client.
+fn receives_user_update(viewer: &db::User, user_id: Uuid) -> bool {
+    viewer.id == user_id || viewer.is_admin
 }
 
 async fn handle_socket(mut socket: WebSocket, state: AppState, session: AuthSession) {
@@ -170,15 +179,19 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, session: AuthSess
 
             result = event_rx.recv() => {
                 match result {
-                    Ok(WsEvent::UserUpdated(user_id)) => {
+                    Ok(WsEvent::UserUpdated(user_id)) if receives_user_update(&session.user, user_id) => {
                         if let Ok(Some(user)) = db::User::get_by_id(&state.ctx.db, &user_id).await {
-                            if !send_msg(&mut socket, SessionMessageType::UserUpdated, Some(api::db_user_to_dto(&state.ctx.config.data_dir, user))).await {
+                            let Ok(dto) = crate::api::users::user_dto(&state.ctx.db, &state.ctx.config.data_dir, user).await else {
+                                continue;
+                            };
+                            if !send_msg(&mut socket, SessionMessageType::UserUpdated, Some(dto)).await {
                                 return;
                             }
                         }
                     }
+                    Ok(WsEvent::UserUpdated(_)) => {}
                     Ok(WsEvent::UserDeleted(user_id)) => {
-                        if !send_msg(&mut socket, SessionMessageType::UserDeleted, Some(user_id.to_string())).await {
+                        if !send_msg(&mut socket, SessionMessageType::UserDeleted, Some(user_id.simple().to_string())).await {
                             return;
                         }
                     }
@@ -393,6 +406,20 @@ impl Subscriber for WebSocketSubscriber {
 mod tests {
     use super::*;
 
+    /// GHSA-xxxr: another user's account update is not sent to a non-admin.
+    #[test]
+    fn only_the_user_and_admins_receive_a_user_update() {
+        let user = |is_admin| db::User {
+            id: Uuid::new_v4(),
+            is_admin,
+            ..Default::default()
+        };
+        let (alice, admin, bob) = (user(false), user(true), Uuid::new_v4());
+        assert!(super::receives_user_update(&alice, alice.id));
+        assert!(!super::receives_user_update(&alice, bob));
+        assert!(super::receives_user_update(&admin, bob));
+    }
+
     #[test]
     fn library_update_info_uses_jellyfin_message_shape() {
         let value = serde_json::to_value(LibraryUpdateInfo {
@@ -423,7 +450,12 @@ mod tests {
         })
         .unwrap();
 
-        assert_eq!(value["UserId"], user_id.to_string());
+        assert_eq!(
+            value["UserId"],
+            user_id
+                .simple()
+                .to_string()
+        );
         assert_eq!(
             value["UserDataList"][0]["ItemId"],
             item_id

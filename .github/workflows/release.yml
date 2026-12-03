@@ -115,7 +115,7 @@ jobs:
             --target "${{ github.sha }}" \
             --title "${TAG}" \
             --generate-notes \
-            --notes-start-tag "v0.37.0" \
+            --notes-start-tag "v0.39.0" \
             "nullfin-${VERSION}-linux-amd64" \
             "nullfin-${VERSION}-linux-arm64" \
             "nullfin-${VERSION}-macos-amd64" \
