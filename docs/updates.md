@@ -11,9 +11,9 @@ The goal is to keep Nullfin close enough to Remux that updates remain routine. C
 ## Bring in the changes
 
 ```sh
-git fetch --no-tags upstream refs/tags/v0.39.0:refs/remotes/upstream/v0.39.0
-git switch -c codex/nullfin-remux-0.39
-git merge --no-ff upstream/v0.39.0
+git fetch --no-tags upstream refs/tags/v0.42.1:refs/remotes/upstream/v0.42.1
+git switch -c claude/nullfin-remux-0.42.1
+git merge --no-ff upstream/v0.42.1
 ```
 
 The local remote named `upstream` should point to `https://github.com/lostb1t/remux.git`. Choose the intended stable tag for each update; do not import a moving development branch by accident. Keep upstream tags out of the fork's release-tag namespace so a Nullfin release can point to the integrated fork commit.
@@ -36,6 +36,18 @@ Also build the container and check these by hand:
 - Restarting the container keeps settings and users.
 
 Publish a new image only after those checks pass. Keep the previous working tag available so a rollback is straightforward.
+
+## Remux v0.42.1 integration
+
+This update imports the stable v0.40–v0.42.1 changes. v0.42.1 is v0.42.0 plus six upstream security fixes: disabled accounts can no longer sign in or keep using tokens; private playlists, account updates and play sessions stay with their own user; only the user or an admin can change that user's avatar or display preferences; playlist edits only remove entries of the playlist being edited; and an image tag is never fetched as a URL. Upgrading is recommended for every server.
+
+Other upstream changes include a per-user Watchlist library and watchlist collection rule, an Upcoming library, remembered audio/subtitle languages per user, stream-group ranking and an on/off switch, an admin-forced default library order, admin-set 4K device support, bitrate-aware version choice, add-on trailers in every client, embedded subtitle fonts served as attachments, automatic enabling of new IPTV channels, IntroDB recap/outro segments, and folded cache-cleanup tasks. The server now reports Jellyfin 12.4 and the bundled jellyfin-web moves to v12.4. Upstream CI now builds tests with `-D warnings`; Nullfin keeps testing all four library crates under that flag.
+
+Nullfin retains its branding, empty-provider local-library search fallback, configurable provider deadline, tolerant add-on import, full source-picker list, deferred initial probes, score labels, file sizes and credential redaction. Upstream's new version-target and running-release lookup in PlaybackInfo now runs after the source-picker compatibility step, so a picker that sends the item ID as the source still receives the full version list, while a release that is already playing stays selected. Initial probes are skipped only when no specific source remains after both steps. Nullfin's own versioned release workflow is kept in place of upstream's one-off 0.42.1 hotfix workflow. The optional Remux Web client is pinned to the asset and SHA256 published with the stable v0.42.1 server release.
+
+New migrations add per-user audio/subtitle language columns and indexes, the Watchlist smart collection, and the Clean Cache Directory daily trigger (removing the old image/subtitle cache tasks). Data migrations reset stored resume positions for live-TV channels and programs to 0, convert trailers from bare YouTube ids to typed entries, and turn empty descriptions into NULL. Any active data change outside those expected migrations must block the upgrade. Back up the complete volume and retain the old image; an image downgrade alone does not undo schema changes.
+
+Each Docker architecture retains the existing v0.33 upgrade smoke and now also upgrades a v0.39 database, replacing the v0.37 run. Release notes start from v0.39.0.
 
 ## Remux v0.39.0 integration
 

@@ -3,7 +3,10 @@
 mod ffmpeg;
 
 use anyhow::Result;
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+};
 use tao::event_loop::{ControlFlow, EventLoop};
 use tray_icon::{
     TrayIconBuilder,
@@ -15,6 +18,9 @@ include!(concat!(env!("OUT_DIR"), "/dashboard_embed.rs"));
 
 #[cfg(jellyfin_web_built)]
 include!(concat!(env!("OUT_DIR"), "/jellyfin_web_embed.rs"));
+
+#[cfg(remux_web_built)]
+include!(concat!(env!("OUT_DIR"), "/remux_web_embed.rs"));
 
 fn data_dir() -> PathBuf {
     dirs::data_dir()
@@ -76,6 +82,12 @@ fn main() -> Result<()> {
 
     // Start the remux server in a background tokio thread with embedded assets.
     let rt = tokio::runtime::Runtime::new()?;
+    let rt_handle = rt
+        .handle()
+        .clone();
+    // Filled once the server is up, so Quit can shut it down.
+    let app: Arc<OnceLock<remux_server::AppContext>> = Arc::new(OnceLock::new());
+    let server_app = app.clone();
     let server_config = config.clone();
     let cleanup_dir = log_dir.clone();
     let cleanup_retention = config.log_file_retention_days;
@@ -98,7 +110,7 @@ fn main() -> Result<()> {
                      environment variable."
                 );
             }
-            if let Err(e) = serve(server_config).await {
+            if let Err(e) = serve(server_config, &server_app).await {
                 tracing::error!("server error: {e:#}");
             }
         });
@@ -161,13 +173,20 @@ fn main() -> Result<()> {
                 }
             } else if ev.id == quit_id {
                 tracing::info!("quit");
+                // Exiting runs no destructors: ffmpeg would outlive the app.
+                if let Some(ctx) = app.get() {
+                    rt_handle.block_on(ctx.shutdown());
+                }
                 *control_flow = ControlFlow::Exit;
             }
         }
     });
 }
 
-async fn serve(config: remux_server::Config) -> anyhow::Result<()> {
+async fn serve(
+    config: remux_server::Config,
+    app: &OnceLock<remux_server::AppContext>,
+) -> anyhow::Result<()> {
     #[cfg(dashboard_built)]
     let admin = remux_server::embedded_static::EmbeddedDir {
         dir: &DASHBOARD,
@@ -176,25 +195,37 @@ async fn serve(config: remux_server::Config) -> anyhow::Result<()> {
     .into_admin_service();
 
     #[cfg(not(dashboard_built))]
-    let admin = {
-        let paths = remux_server::FilesystemPaths::load_from_env();
-        remux_server::admin_from_filesystem(&paths.dashboard_path)
-    };
+    let admin = remux_server::admin_from_filesystem(
+        &config
+            .paths
+            .dashboard_path,
+    );
 
     let addr = std::net::SocketAddr::new(config.host, config.port);
-    let (router, _) = remux_server::init_app(config, None, admin, |pool| {
-        #[cfg(jellyfin_web_built)]
-        {
-            remux_server::WebClientService::from_embedded(&JELLYFIN_WEB, pool)
-        }
+    #[cfg(not(jellyfin_web_built))]
+    let web_path = config
+        .paths
+        .web_path
+        .clone();
+    #[cfg(remux_web_built)]
+    let remux_web = Some(remux_server::RemuxWeb::from_embedded(&REMUX_WEB));
+    #[cfg(not(remux_web_built))]
+    let remux_web = None;
 
-        #[cfg(not(jellyfin_web_built))]
-        {
-            let paths = remux_server::FilesystemPaths::load_from_env();
-            remux_server::WebClientService::from_filesystem(&paths.web_path, pool)
-        }
-    })
-    .await?;
+    let (router, ctx) =
+        remux_server::init_app(config, None, admin, remux_web, |pool| {
+            #[cfg(jellyfin_web_built)]
+            {
+                remux_server::WebClientService::from_embedded(&JELLYFIN_WEB, pool)
+            }
+
+            #[cfg(not(jellyfin_web_built))]
+            {
+                remux_server::WebClientService::from_filesystem(&web_path, pool)
+            }
+        })
+        .await?;
+    let _ = app.set(ctx);
     remux_server::bind_and_serve(router, addr).await
 }
 
